@@ -9,9 +9,16 @@ import {
   LogLevel,
   type PrismaClient,
 } from '@prisma/client'
-import FirecrawlApp from '@mendable/firecrawl-js'
+import Firecrawl from '@mendable/firecrawl-js'
+import type {
+  CrawlOptions,
+  ScrapeOptions,
+  SearchRequest,
+} from '@mendable/firecrawl-js'
 import { omit } from 'radash'
 import { createLog } from '@/lib/logs/createLog'
+import { firecrawlSearchBody } from '@/lib/firecrawl/firecrawlSearchBody'
+import { firecrawlExtractFormat } from '@/lib/firecrawl/firecrawlExtractFormat'
 
 export const handleFirecrawl = async ({
   firecrawlHandler,
@@ -52,18 +59,16 @@ export const handleFirecrawl = async ({
     }
   }
 
-  const firecrawl = new FirecrawlApp({ apiKey: firecrawlHandler.apiKey })
+  const firecrawl = new Firecrawl({ apiKey: firecrawlHandler.apiKey })
 
   if (firecrawlHandler.type === FirecrawlHandlerType.SCRAPE) {
     try {
-      const result = await firecrawl.scrapeUrl(args.url, {
+      const result = await firecrawl.scrape(args.url, {
         ...firecrawlHandler.body,
         ...omit(args, ['url']),
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        formats: (firecrawlHandler.body.formats as any) ?? [
-          'markdown' as const,
-        ],
-      })
+        formats: (firecrawlHandler.body.formats as any) ?? ['markdown'],
+      } as ScrapeOptions)
 
       return {
         tool_call_id: toolCall.id,
@@ -92,10 +97,10 @@ export const handleFirecrawl = async ({
     }
   } else if (firecrawlHandler.type === FirecrawlHandlerType.CRAWL) {
     try {
-      const result = await firecrawl.crawlUrl(args.url, {
+      const result = await firecrawl.crawl(args.url, {
         ...firecrawlHandler.body,
         ...omit(args, ['url']),
-      })
+      } as CrawlOptions)
 
       return {
         tool_call_id: toolCall.id,
@@ -124,10 +129,10 @@ export const handleFirecrawl = async ({
     }
   } else if (firecrawlHandler.type === FirecrawlHandlerType.EXTRACT) {
     try {
-      const result = await firecrawl.scrapeUrl(args.url, {
-        formats: ['extract'],
-        ...omit(args, ['url']),
-      })
+      const result = await firecrawl.scrape(args.url, {
+        ...omit(args, ['url', 'extract', 'formats']),
+        formats: [firecrawlExtractFormat({ extract: args.extract })],
+      } as ScrapeOptions)
 
       return {
         tool_call_id: toolCall.id,
@@ -156,19 +161,14 @@ export const handleFirecrawl = async ({
     }
   } else if (firecrawlHandler.type === FirecrawlHandlerType.SEARCH) {
     try {
-      const response = await fetch('https://api.firecrawl.dev/v0/search', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${firecrawlHandler.apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          ...firecrawlHandler.body,
-          ...args,
-        }),
-      })
-
-      const result = await response.json()
+      const { query, ...options } = {
+        ...firecrawlSearchBody({ body: firecrawlHandler.body }),
+        ...args,
+      }
+      const result = await firecrawl.search(
+        query,
+        options as Omit<SearchRequest, 'query'>,
+      )
 
       return {
         tool_call_id: toolCall.id,
