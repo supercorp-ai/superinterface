@@ -77,8 +77,8 @@ const runReplicate = async ({
   })
 
 describe('FIRECRAWL function handler', () => {
-  // The Firecrawl SDK talks to a hardcoded https://api.firecrawl.dev through
-  // axios, which honors HTTPS_PROXY. This local proxy answers for it.
+  // The Firecrawl SDK sends its requests to FIRECRAWL_API_URL when set. This
+  // local server answers for it.
   let firecrawl: Awaited<ReturnType<typeof startTestHttpServer>>
   let replies: Record<string, Reply> = {}
 
@@ -93,19 +93,24 @@ describe('FIRECRAWL function handler', () => {
         res.end(JSON.stringify(reply.body))
       },
     })
-    process.env.HTTPS_PROXY = firecrawl.url
-    process.env.https_proxy = firecrawl.url
+    process.env.FIRECRAWL_API_URL = firecrawl.url
   })
 
   after(async () => {
+    delete process.env.FIRECRAWL_API_URL
     await firecrawl.close()
   })
 
-  const lastBody = () => JSON.parse(firecrawl.requests.at(-1)!.rawBody)
+  // The SDK stamps its version as origin into every request body.
+  const lastBody = () => {
+    const { origin, ...body } = JSON.parse(firecrawl.requests.at(-1)!.rawBody)
+    assert.match(origin, /^js-sdk@/)
+    return body
+  }
 
   it('scrapes with handler body defaults merged with model args', async () => {
     replies = {
-      'POST /v1/scrape': {
+      'POST /v2/scrape': {
         status: 200,
         body: { success: true, data: { markdown: '# Page' } },
       },
@@ -118,11 +123,9 @@ describe('FIRECRAWL function handler', () => {
     })
 
     assert.deepStrictEqual(JSON.parse(result.toolOutputs[0]), {
-      success: true,
       markdown: '# Page',
     })
     const request = firecrawl.requests.at(-1)!
-    assert.strictEqual(request.headers.host, 'api.firecrawl.dev')
     assert.strictEqual(request.headers.authorization, 'Bearer fc-test')
     assert.deepStrictEqual(lastBody(), {
       url: 'https://example.com',
@@ -134,7 +137,7 @@ describe('FIRECRAWL function handler', () => {
 
   it('scrapes markdown when the handler body has no formats', async () => {
     replies = {
-      'POST /v1/scrape': {
+      'POST /v2/scrape': {
         status: 200,
         body: { success: true, data: { markdown: 'md' } },
       },
@@ -153,7 +156,7 @@ describe('FIRECRAWL function handler', () => {
 
   it('reports scrape failures', async () => {
     replies = {
-      'POST /v1/scrape': {
+      'POST /v2/scrape': {
         status: 500,
         body: { success: false, error: 'scrape broke' },
       },
@@ -168,43 +171,52 @@ describe('FIRECRAWL function handler', () => {
     await assertRunLog({
       assistant: result.assistant,
       status: 400,
-      message:
-        'Failed calling Firecrawl function: Failed to scrape URL. Status code: 500. Error: scrape broke',
+      message: 'Failed calling Firecrawl function: scrape broke',
     })
   })
 
   it('crawls and waits for the crawl job to complete', async () => {
     replies = {
-      'POST /v1/crawl': { status: 200, body: { success: true, id: 'crawl-1' } },
-      'GET /v1/crawl/crawl-1': {
+      'POST /v2/crawl': { status: 200, body: { success: true, id: 'crawl-1' } },
+      'GET /v2/crawl/crawl-1': {
         status: 200,
-        body: { status: 'completed', data: [{ markdown: 'one' }] },
+        body: {
+          success: true,
+          status: 'completed',
+          data: [{ markdown: 'one' }],
+        },
       },
     }
 
     const result = await runFirecrawl({
       type: FirecrawlHandlerType.CRAWL,
       args: { url: 'https://example.com', limit: 2 },
-      body: { maxDepth: 1 },
+      body: { maxDiscoveryDepth: 1 },
     })
 
     assert.deepStrictEqual(JSON.parse(result.toolOutputs[0]), {
+      id: 'crawl-1',
       status: 'completed',
+      completed: 0,
+      total: 0,
+      next: null,
       data: [{ markdown: 'one' }],
     })
     const crawlRequest = firecrawl.requests.find(
-      ({ method, path }) => method === 'POST' && path === '/v1/crawl',
+      ({ method, path }) => method === 'POST' && path === '/v2/crawl',
     )!
-    assert.deepStrictEqual(JSON.parse(crawlRequest.rawBody), {
+    const { origin, ...crawlBody } = JSON.parse(crawlRequest.rawBody)
+    assert.match(origin, /^js-sdk@/)
+    assert.deepStrictEqual(crawlBody, {
       url: 'https://example.com',
-      maxDepth: 1,
+      maxDiscoveryDepth: 1,
       limit: 2,
     })
   })
 
   it('reports crawl failures', async () => {
     replies = {
-      'POST /v1/crawl': {
+      'POST /v2/crawl': {
         status: 400,
         body: { success: false, error: 'crawl broke' },
       },
@@ -219,16 +231,15 @@ describe('FIRECRAWL function handler', () => {
     await assertRunLog({
       assistant: result.assistant,
       status: 400,
-      message:
-        'Failed calling Firecrawl function: Request failed with status code 400. Error: crawl broke ',
+      message: 'Failed calling Firecrawl function: crawl broke',
     })
   })
 
-  it('extracts using the scrape endpoint with the extract format', async () => {
+  it('extracts using the scrape endpoint with the json format', async () => {
     replies = {
-      'POST /v1/scrape': {
+      'POST /v2/scrape': {
         status: 200,
-        body: { success: true, data: { extract: { title: 'Hi' } } },
+        body: { success: true, data: { json: { title: 'Hi' } } },
       },
     }
 
@@ -239,19 +250,41 @@ describe('FIRECRAWL function handler', () => {
     })
 
     assert.deepStrictEqual(JSON.parse(result.toolOutputs[0]), {
-      success: true,
-      extract: { title: 'Hi' },
+      json: { title: 'Hi' },
     })
     assert.deepStrictEqual(lastBody(), {
       url: 'https://example.com',
-      formats: ['extract'],
-      extract: { prompt: 'title' },
+      formats: [{ type: 'json', prompt: 'title' }],
+    })
+  })
+
+  it('extracts the main data when the model gives no prompt', async () => {
+    replies = {
+      'POST /v2/scrape': {
+        status: 200,
+        body: { success: true, data: { json: { title: 'Hi' } } },
+      },
+    }
+
+    await runFirecrawl({
+      type: FirecrawlHandlerType.EXTRACT,
+      args: { url: 'https://example.com' },
+    })
+
+    assert.deepStrictEqual(lastBody(), {
+      url: 'https://example.com',
+      formats: [
+        {
+          type: 'json',
+          prompt: 'Extract the main structured data from the page.',
+        },
+      ],
     })
   })
 
   it('reports extract failures', async () => {
     replies = {
-      'POST /v1/scrape': {
+      'POST /v2/scrape': {
         status: 402,
         body: { success: false, error: 'no credits' },
       },
@@ -259,71 +292,70 @@ describe('FIRECRAWL function handler', () => {
 
     const result = await runFirecrawl({
       type: FirecrawlHandlerType.EXTRACT,
-      args: { url: 'https://example.com' },
+      args: { url: 'https://example.com', extract: { prompt: 'title' } },
     })
 
     assert.deepStrictEqual(result.toolOutputs, ['Function call failed.'])
     await assertRunLog({
       assistant: result.assistant,
       status: 400,
-      message:
-        'Failed calling Firecrawl function: Failed to scrape URL. Status code: 402. Error: no credits',
+      message: 'Failed calling Firecrawl function: no credits',
     })
   })
 
   it('searches through the Firecrawl search endpoint', async () => {
-    // Search calls the hardcoded host with global fetch, not through axios.
-    const redirect = redirectGlobalFetch({
-      from: 'https://api.firecrawl.dev',
-      to: firecrawl.url,
-    })
     replies = {
-      'POST /v0/search': {
+      'POST /v2/search': {
         status: 200,
-        body: { success: true, data: [{ url: 'https://example.com' }] },
+        body: {
+          success: true,
+          data: { web: [{ url: 'https://example.com' }] },
+        },
       },
     }
 
-    try {
-      const result = await runFirecrawl({
-        type: FirecrawlHandlerType.SEARCH,
-        args: { query: 'superinterface' },
-        body: { pageOptions: { fetchPageContent: false } },
-      })
-
-      assert.deepStrictEqual(JSON.parse(result.toolOutputs[0]), {
-        success: true,
-        data: [{ url: 'https://example.com' }],
-      })
-      const request = firecrawl.requests.at(-1)!
-      assert.strictEqual(request.path, '/v0/search')
-      assert.strictEqual(request.headers.authorization, 'Bearer fc-test')
-      assert.deepStrictEqual(lastBody(), {
-        pageOptions: { fetchPageContent: false },
-        query: 'superinterface',
-      })
-    } finally {
-      redirect.restore()
-    }
-  })
-
-  it('reports search failures', async () => {
-    // Search uses global fetch against the hardcoded host, so only its error
-    // path is reachable offline: an invalid API key fails before any request.
-    const before = firecrawl.requests.length
     const result = await runFirecrawl({
       type: FirecrawlHandlerType.SEARCH,
       args: { query: 'superinterface' },
-      apiKey: 'invalid\nkey',
+      body: {
+        pageOptions: { fetchPageContent: true },
+        searchOptions: { limit: 2 },
+      },
+    })
+
+    assert.deepStrictEqual(JSON.parse(result.toolOutputs[0]), {
+      web: [{ url: 'https://example.com' }],
+    })
+    const request = firecrawl.requests.at(-1)!
+    assert.strictEqual(request.path, '/v2/search')
+    assert.strictEqual(request.headers.authorization, 'Bearer fc-test')
+    // The v0 body saved on the handler goes out translated to v2.
+    assert.deepStrictEqual(lastBody(), {
+      query: 'superinterface',
+      limit: 2,
+      scrapeOptions: { formats: ['markdown'], onlyMainContent: false },
+    })
+  })
+
+  it('reports search failures', async () => {
+    replies = {
+      'POST /v2/search': {
+        status: 402,
+        body: { success: false, error: 'no credits' },
+      },
+    }
+
+    const result = await runFirecrawl({
+      type: FirecrawlHandlerType.SEARCH,
+      args: { query: 'superinterface' },
+      body: { pageOptions: { fetchPageContent: false } },
     })
 
     assert.deepStrictEqual(result.toolOutputs, ['Function call failed.'])
-    assert.strictEqual(firecrawl.requests.length, before)
     await assertRunLog({
       assistant: result.assistant,
       status: 400,
-      message:
-        'Failed calling Firecrawl function: Headers.append: "Bearer invalid\nkey" is an invalid header value.',
+      message: 'Failed calling Firecrawl function: no credits',
     })
   })
 

@@ -1,3 +1,4 @@
+import type { CrawlOptions } from '@mendable/firecrawl-js'
 import type { FirecrawlCall } from './types'
 import { firecrawlApp } from './firecrawlApp'
 import { splitUrlArgs } from './splitUrlArgs'
@@ -8,8 +9,8 @@ export const crawlFirecrawl = ({ firecrawlHandler, args }: FirecrawlCall) => {
   const { url, options } = splitUrlArgs({ args })
   const firecrawl = firecrawlApp({ firecrawlHandler })
 
-  return firecrawl.crawlUrl(url, {
+  return firecrawl.crawl(url, {
     ...firecrawlHandler.body,
     ...options,
-  })
+  } as CrawlOptions)
 }

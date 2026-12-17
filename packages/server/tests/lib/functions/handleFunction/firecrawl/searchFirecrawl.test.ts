@@ -2,19 +2,17 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { FirecrawlHandler } from '@prisma/client'
 import { startTestHttpServer } from '../../../http/startTestHttpServer'
-import { redirectGlobalFetch } from '../../../http/redirectGlobalFetch'
 
-test('searchFirecrawl posts the handler body merged with the args to the Firecrawl search API', async () => {
+test('searchFirecrawl posts the handler body merged with the args to the Firecrawl v2 search API', async () => {
   const firecrawl = await startTestHttpServer({
     handle: ({ res }) => {
       res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ success: true, data: [] }))
+      res.end(JSON.stringify({ success: true, data: { web: [] } }))
     },
   })
-  const redirect = redirectGlobalFetch({
-    from: 'https://api.firecrawl.dev',
-    to: firecrawl.url,
-  })
+  // The Firecrawl SDK sends its requests to FIRECRAWL_API_URL when set. This
+  // local server answers for it.
+  process.env.FIRECRAWL_API_URL = firecrawl.url
 
   try {
     // Imported inside the test so the module's own statements are
@@ -26,23 +24,24 @@ test('searchFirecrawl posts the handler body merged with the args to the Firecra
     const result = await searchFirecrawl({
       firecrawlHandler: {
         apiKey: 'fc-test',
-        body: { limit: '3', query: 'default' },
+        body: { limit: 3, query: 'default' },
       } as unknown as FirecrawlHandler,
       args: { query: 'superinterface' },
     })
 
-    assert.deepEqual(result, { success: true, data: [] })
+    assert.deepEqual(result, { web: [] })
     const [request] = firecrawl.requests
     assert.equal(request.method, 'POST')
-    assert.equal(request.path, '/v0/search')
+    assert.equal(request.path, '/v2/search')
     assert.equal(request.headers.authorization, 'Bearer fc-test')
-    assert.equal(request.headers['content-type'], 'application/json')
-    assert.deepEqual(JSON.parse(request.rawBody), {
-      limit: '3',
+    const { origin, ...body } = JSON.parse(request.rawBody)
+    assert.match(origin, /^js-sdk@/)
+    assert.deepEqual(body, {
+      limit: 3,
       query: 'superinterface',
     })
   } finally {
-    redirect.restore()
+    delete process.env.FIRECRAWL_API_URL
     await firecrawl.close()
   }
 })

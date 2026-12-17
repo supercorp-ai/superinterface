@@ -1,24 +1,20 @@
+import type { SearchRequest } from '@mendable/firecrawl-js'
 import type { FirecrawlCall } from './types'
+import { firecrawlApp } from './firecrawlApp'
+import { searchBody } from './searchBody'
 
-const FIRECRAWL_SEARCH_URL = 'https://api.firecrawl.dev/v0/search'
+// Searches through the Firecrawl v2 search API with the handler's options,
+// translated from v0 where saved that way, merged with the model's.
+export const searchFirecrawl = ({ firecrawlHandler, args }: FirecrawlCall) => {
+  const firecrawl = firecrawlApp({ firecrawlHandler })
 
-// Searches through the Firecrawl search API, which the SDK doesn't cover,
-// with the handler's options merged with the model's.
-export const searchFirecrawl = async ({
-  firecrawlHandler: { apiKey, body },
-  args,
-}: FirecrawlCall) => {
-  const response = await fetch(FIRECRAWL_SEARCH_URL, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      ...body,
-      ...args,
-    }),
-  })
+  const { query, ...options } = {
+    ...searchBody({ body: firecrawlHandler.body }),
+    ...args,
+  }
 
-  return response.json()
+  return firecrawl.search(
+    query as string,
+    options as Omit<SearchRequest, 'query'>,
+  )
 }
