@@ -24,6 +24,13 @@ test('searchBody scrapes markdown when v0 fetched page content', () => {
   )
 })
 
+test('searchBody scrapes markdown when v0 set only searchOptions', () => {
+  assert.deepEqual(searchBody({ body: { searchOptions: { limit: 3 } } }), {
+    limit: 3,
+    scrapeOptions: { formats: ['markdown'], onlyMainContent: false },
+  })
+})
+
 test('searchBody keeps the v0 onlyMainContent choice', () => {
   assert.deepEqual(
     searchBody({ body: { pageOptions: { onlyMainContent: true } } }),
